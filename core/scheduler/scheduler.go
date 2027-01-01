@@ -25,6 +25,7 @@ type Scheduler struct {
 	tw       *timewheel.TimeWheel
 	interval time.Duration
 	slotNum  int
+	deduper  ExecDeduper
 
 	mu    sync.Mutex
 	ready bool
@@ -38,6 +39,12 @@ func New(store store.Store, parser *parser.CronParser, interval time.Duration, s
 		interval: interval,
 		slotNum:  slotNum,
 	}
+}
+
+// WithDeduper 配置分布式 execID 去重器，防止多执行器场景下同一 execID 被重复派发。
+func (s *Scheduler) WithDeduper(d ExecDeduper) *Scheduler {
+	s.deduper = d
+	return s
 }
 
 // Start 上位: 全新时间轮 + 加载全量任务, 与 AddJob 的"建+排"互斥防重复挂载。
@@ -153,6 +160,17 @@ func (s *Scheduler) fireOnce(job *store.JobInfo, slot int64) {
 	// 执行 ID = jobID:slot, 落 nanojob_log.exec_id 供日志关联。
 	// 错过即重排、不补发 → 同一 slot 最多派发一次, 执行器端无需再去重。
 	execID := fmt.Sprintf("%d:%d", job.ID, slot)
+	if s.deduper != nil {
+		dedupCtx, dedupCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		claimed, err := s.deduper.Acquire(dedupCtx, execID)
+		dedupCancel()
+		if err != nil {
+			fmt.Printf("   -> 警告: execID=%s 去重检查失败，降级放行: %v\n", execID, err)
+		} else if !claimed {
+			fmt.Printf("   -> 去重跳过: execID=%s 已派发过\n", execID)
+			return
+		}
+	}
 	execParam, _ := json.Marshal(map[string]string{"executionId": execID})
 
 	aliveNodes := registry.GetAliveNodes(job.AppName)
