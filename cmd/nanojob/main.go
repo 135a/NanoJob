@@ -58,7 +58,7 @@ func main() {
 
 	// 3. Cron 解析器 + 调度器 (内含 1s×60 时间轮)
 	cronParser := parser.NewCronParser()
-	sched := scheduler.New(mysqlStore, cronParser, 1*time.Second, 60)
+	sched := scheduler.New(mysqlStore, cronParser, 1*time.Second, 60).WithDeduper(scheduler.NewRedisDeduper(redisClient, 24*time.Hour))
 	fmt.Println("[3/5] Cron 解析器就绪, 支持 Spring 6 位秒级语法")
 
 	// 4. Redis 选主 (SETNX + TTL 自研锁, 5s 租约)
